@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="new.css"
+<title>Expense Tracker</title>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="topbar">
+    <div>
+      <h1>Expense Tracker</h1>
+      <p class="sub">Track spending, spot patterns, export your data.</p>
+    </div>
+    <div class="actions">
+      <button class="btn" id="btn-sample" type="button">Load sample data</button>
+      <button class="btn" id="btn-export" type="button">Export CSV</button>
+      <button class="btn danger-ghost" id="btn-clear" type="button">Clear all</button>
+    </div>
+  </header>
+
+  <section class="cards">
+    <div class="card">
+      <span class="card-label">Total spent</span>
+      <strong class="card-value" id="stat-total">—</strong>
+      <span class="card-sub" id="stat-total-sub">&nbsp;</span>
+    </div>
+    <div class="card">
+      <span class="card-label">Monthly average</span>
+      <strong class="card-value" id="stat-avg">—</strong>
+      <span class="card-sub" id="stat-avg-sub">&nbsp;</span>
+    </div>
+    <div class="card">
+      <span class="card-label">Top category</span>
+      <strong class="card-value" id="stat-top">—</strong>
+      <span class="card-sub" id="stat-top-sub">&nbsp;</span>
+    </div>
+    <div class="card">
+      <span class="card-label">Largest expense</span>
+      <strong class="card-value" id="stat-big">—</strong>
+      <span class="card-sub" id="stat-big-sub">&nbsp;</span>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="panel" id="form-panel">
+      <h2 id="form-title">Add an expense</h2>
+      <form id="form" novalidate>
+        <div class="row-2">
+          <div class="field">
+            <label for="f-date">Date</label>
+            <input id="f-date" type="date" required>
+          </div>
+          <div class="field">
+            <label for="f-amount">Amount</label>
+            <input id="f-amount" type="number" min="0.01" step="0.01" placeholder="0.00" required>
+          </div>
+        </div>
+        <div class="field">
+          <label for="f-desc">Description</label>
+          <input id="f-desc" type="text" placeholder="e.g. Groceries" maxlength="80" required>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="f-cat">Category</label>
+            <select id="f-cat"></select>
+          </div>
+          <div class="field">
+            <label for="f-method">Payment method</label>
+            <select id="f-method"></select>
+          </div>
+        </div>
+        <p class="form-error" id="form-error"></p>
+        <div class="form-actions">
+          <button class="btn primary" id="submit-btn" type="submit">Add expense</button>
+          <button class="btn" id="cancel-edit" type="button" hidden>Cancel</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <h2>Spending by category</h2>
+      <div id="breakdown"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Transactions</h2>
+    <div class="filters">
+      <select id="filter-month" aria-label="Filter by month"></select>
+      <select id="filter-category" aria-label="Filter by category"></select>
+      <input class="search" id="filter-search" type="search" placeholder="Search description…" aria-label="Search descriptions">
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Description</th>
+            <th>Category</th>
+            <th>Method</th>
+            <th class="num">Amount</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <div class="table-foot">
+      <span id="table-count"></span>
+      <span id="table-sum"></span>
+    </div>
+  </section>
+
+  <section class="panel trend">
+    <h2>Monthly spending</h2>
+    <div id="trend"></div>
+  </section>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+
+const CURRENCY = '₦';            
+const STORE_KEY = 'expense-tracker-v1';
+
+const CATEGORIES = ['Food','Transport','Rent','Utilities','School','Health','Fun','Shopping','Other'];
+const METHODS    = ['Cash','Card','Transfer','Other'];
+const PALETTE    = ['#4f8cff','#22c55e','#f59e0b','#ef4444','#a855f7','#06b6d4','#ec4899','#84cc16','#94a3b8'];
+
+/* ---------- state ---------- */
+let expenses  = [];
+let filters   = { month:'all', category:'all', q:'' };
+let editingId = null;
+let toastTimer = null;
+
+/* ---------- helpers ---------- */
+const nf  = new Intl.NumberFormat(undefined, { minimumFractionDigits:2, maximumFractionDigits:2 });
+const fmt = n => CURRENCY + nf.format(n);
+
+const esc = s => String(s).replace(/[&<>"']/g, c => (
+  { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]
+));
+
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const todayISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+};
+
+const monthLabel = ym => {
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month:'short', year:'numeric' });
+};
+const shortMonth = ym => monthLabel(ym).split(' ')[0];
+
+const categoryColor = cat => PALETTE[Math.max(0, CATEGORIES.indexOf(cat)) % PALETTE.length] || PALETTE[8];
+
+const fmtShort = n => {
+  if (n >= 1e6) return CURRENCY + (n/1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return CURRENCY + (n/1e3).toFixed(1) + 'k';
+  return CURRENCY + n.toFixed(0);
+};
+
+
+function loadExpenses(){
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(e =>
+      e && typeof e.date === 'string' && typeof e.desc === 'string' &&
+      typeof e.category === 'string' && typeof e.amount === 'number' &&
+      isFinite(e.amount) && e.amount > 0
+    );
+  } catch { return []; }
+}
+function saveExpenses(){
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(expenses)); } catch {}
+}
+
+
+const $ = id => document.getElementById(id);
+const form       = $('form');
+const fDate      = $('f-date');
+const fDesc      = $('f-desc');
+const fCat       = $('f-cat');
+const fAmount    = $('f-amount');
+const fMethod    = $('f-method');
+const formError  = $('form-error');
+const submitBtn  = $('submit-btn');
+const cancelBtn  = $('cancel-edit');
+const formTitle  = $('form-title');
+const tbody      = $('tbody');
+const toast      = $('toast');
+
+
+function getFiltered(){
+  const q = filters.q.trim().toLowerCase();
+  return expenses
+    .filter(e => {
+      if (filters.month !== 'all' && e.date.slice(0,7) !== filters.month) return false;
+      if (filters.category !== 'all' && e.category !== filters.category) return false;
+      if (q && !e.desc.toLowerCase().includes(q)) return false;
+      return true;
+    })
+    .sort((a,b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)));
+}
+
+
+function render(){
+  renderMonthOptions();
+  renderStats();
+  renderTable();
+  renderBreakdown();
+  renderTrend();
+}
+
+
+function renderMonthOptions(){
+  const sel = $('filter-month');
+  const months = [...new Set(expenses.map(e => e.date.slice(0,7)))].sort().reverse();
+  sel.innerHTML = '<option value="all">All months</option>' +
+    months.map(m => `<option value="${m}">${monthLabel(m)}</option>`).join('');
+  if (months.includes(filters.month)) {
+    sel.value = filters.month;
+  } else {
+    sel.value = 'all';
+    filters.month = 'all';
+  }
+}
+
+
+function renderStats(){
+  const data  = getFiltered();
+  const total = data.reduce((s,e) => s + e.amount, 0);
+  const months = new Set(data.map(e => e.date.slice(0,7))).size;
+
+  $('stat-total').textContent     = fmt(total);
+  $('stat-total-sub').textContent = `${data.length} transaction${data.length === 1 ? '' : 's'}`;
+  $('stat-avg').textContent       = months ? fmt(total / months) : '—';
+  $('stat-avg-sub').textContent   = months ? `across ${months} month${months === 1 ? '' : 's'}` : ' ';
+
+  if (!data.length){
+    $('stat-top').textContent = '—'; $('stat-top-sub').textContent = ' ';
+    $('stat-big').textContent = '—'; $('stat-big-sub').textContent = ' ';
+    return;
+  }
+
+  const byCat = new Map();
+  data.forEach(e => byCat.set(e.category, (byCat.get(e.category) || 0) + e.amount));
+  const [topCat, topVal] = [...byCat.entries()].sort((a,b) => b[1] - a[1])[0];
+  $('stat-top').textContent = topCat;
+  $('stat-top-sub').textContent = `${fmt(topVal)} · ${(topVal/total*100).toFixed(0)}% of spend`;
+
+  const biggest = data.reduce((m,e) => e.amount > m.amount ? e : m);
+  $('stat-big').textContent = fmt(biggest.amount);
+  $('stat-big-sub').textContent = biggest.desc;
+}
+
+
+function renderTable(){
+  const data = getFiltered();
+  const all  = expenses.length;
+
+  if (!data.length){
+    tbody.innerHTML = `<tr><td colspan="6" class="empty">${
+      all ? 'No expenses match your filters.' : 'No expenses yet — add one on the left, or load sample data.'
+    }</td></tr>`;
+  } else {
+    tbody.innerHTML = data.map(e => `
+      <tr>
+        <td>${esc(e.date)}</td>
+        <td>${esc(e.desc)}</td>
+        <td><span class="tag"><i class="dot" style="background:${categoryColor(e.category)}"></i>${esc(e.category)}</span></td>
+        <td>${esc(e.method)}</td>
+        <td class="num">${fmt(e.amount)}</td>
+        <td class="num">
+          <button class="icon-btn" data-action="edit" data-id="${esc(e.id)}">Edit</button>
+          <button class="icon-btn del" data-action="delete" data-id="${esc(e.id)}">Delete</button>
+        </td>
+      </tr>`).join('');
+  }
+
+  const total = data.reduce((s,e) => s + e.amount, 0);
+  $('table-count').textContent = `Showing ${data.length} of ${all} transaction${all === 1 ? '' : 's'}`;
+  $('table-sum').textContent   = data.length ? `Filtered total: ${fmt(total)}` : '';
+}
+
+
+function renderBreakdown(){
+  const el   = $('breakdown');
+  const data = getFiltered();
+
+  if (!data.length){
+    el.innerHTML = '<div class="empty">No data for this selection.</div>';
+    return;
+  }
+
+  const totals = new Map();
+  data.forEach(e => totals.set(e.category, (totals.get(e.category) || 0) + e.amount));
+  const rows  = [...totals.entries()].sort((a,b) => b[1] - a[1]);
+  const max   = rows[0][1];
+  const grand = rows.reduce((s,r) => s + r[1], 0);
+
+  el.innerHTML = rows.map(([cat, val]) => `
+    <div class="bar-row">
+      <div class="bar-head">
+        <span class="bar-name"><i class="dot" style="background:${categoryColor(cat)}"></i>${esc(cat)}</span>
+        <span class="bar-value">${fmt(val)}<em>${(val/grand*100).toFixed(0)}%</em></span>
+      </div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:${(val/max*100).toFixed(1)}%;background:${categoryColor(cat)}"></div>
+      </div>
+    </div>`).join('');
+}
+
+
+function renderTrend(){
+  const el = $('trend');
+  const q  = filters.q.trim().toLowerCase();
+
+  const data = expenses.filter(e =>
+    (filters.category === 'all' || e.category === filters.category) &&
+    (!q || e.desc.toLowerCase().includes(q))
+  );
+
+  const byMonth = new Map();
+  data.forEach(e => {
+    const m = e.date.slice(0,7);
+    byMonth.set(m, (byMonth.get(m) || 0) + e.amount);
+  });
+
+  const months = [...byMonth.keys()].sort().slice(-12);
+  if (!months.length){ el.innerHTML = '<div class="empty">No data yet.</div>'; return; }
+
+  const max    = Math.max(...months.map(m => byMonth.get(m)), 1);
+  const W = 640, H = 240, padL = 12, padR = 12, padT = 26, padB = 38;
+  const chartW = W - padL - padR;
+  const chartH = H - padT - padB;
+  const slot   = chartW / months.length;
+  const barW   = Math.min(46, slot * 0.6);
+  const baseY  = padT + chartH;
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly spending bar chart">`;
+
+  [0, 0.5, 1].forEach(p => {
+    const y = baseY - chartH * p;
+    svg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"
+             stroke="#2a2f3a" stroke-width="1" ${p === 0 ? '' : 'stroke-dasharray="3 4"'}/>`;
+  });
+
+  months.forEach((m, i) => {
+    const v  = byMonth.get(m);
+    const h  = Math.max(2, (v / max) * chartH);
+    const x  = padL + i * slot + (slot - barW) / 2;
+    const y  = baseY - h;
+    const cx = padL + i * slot + slot / 2;
+
+    svg += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"
+              rx="6" fill="#4f8cff" opacity="0.9"><title>${monthLabel(m)}: ${fmt(v)}</title></rect>`;
+
+    svg += `<text x="${cx.toFixed(1)}" y="${(baseY + 17).toFixed(1)}" text-anchor="middle">${shortMonth(m)}</text>`;
+
+    if (i === 0 || m.endsWith('-01')) {
+      svg += `<text class="yr" x="${cx.toFixed(1)}" y="${(baseY + 30).toFixed(1)}" text-anchor="middle">${m.slice(2,4)}</text>`;
+    }
+    if (months.length <= 6) {
+      svg += `<text class="val" x="${cx.toFixed(1)}" y="${(y - 8).toFixed(1)}" text-anchor="middle">${fmtShort(v)}</text>`;
+    }
+  });
+
+  svg += '</svg>';
+  el.innerHTML = svg;
+}
+
+
+function resetForm(){
+  editingId = null;
+  form.reset();
+  fDate.value = todayISO();
+  formError.textContent = '';
+  submitBtn.textContent = 'Add expense';
+  formTitle.textContent = 'Add an expense';
+  cancelBtn.hidden = true;
+}
+
+function startEdit(id){
+  const e = expenses.find(x => x.id === id);
+  if (!e) return;
+
+  editingId = id;
+  fDate.value   = e.date;
+  fDesc.value   = e.desc;
+  fCat.value    = e.category;
+  fAmount.value = e.amount;
+  fMethod.value = e.method;
+
+  submitBtn.textContent = 'Update expense';
+  formTitle.textContent = 'Edit expense';
+  cancelBtn.hidden = false;
+  formError.textContent = '';
+
+  $('form-panel').scrollIntoView({ behavior:'smooth', block:'center' });
+  fDesc.focus();
+}
+
+function deleteExpense(id){
+  const idx = expenses.findIndex(e => e.id === id);
+  if (idx < 0) return;
+
+  const [removed] = expenses.splice(idx, 1);
+  saveExpenses();
+  render();
+
+  if (editingId === id) resetForm();
+
+  showToast(`Deleted “${removed.desc}”`, 'Undo', () => {
+    expenses.splice(idx, 0, removed);
+    saveExpenses();
+    render();
+  });
+}
+
+function clearAll(){
+  if (!expenses.length) return;
+  if (!confirm(`Delete all ${expenses.length} expense(s)? This cannot be undone.`)) return;
+  expenses = [];
+  saveExpenses();
+  resetForm();
+  render();
+  showToast('All expenses cleared');
+}
+
+
+function showToast(msg, actionLabel, action){
+  clearTimeout(toastTimer);
+  toast.innerHTML = `<span>${esc(msg)}</span>`;
+
+  if (actionLabel && action){
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-btn';
+    btn.textContent = actionLabel;
+    btn.onclick = () => { action(); hideToast(); };
+    toast.appendChild(btn);
+  }
+
+  toast.classList.add('show');
+  toastTimer = setTimeout(hideToast, actionLabel ? 6000 : 2800);
+}
+function hideToast(){ toast.classList.remove('show'); }
+
+
+function exportCSV(){
+  if (!expenses.length){ showToast('Nothing to export yet'); return; }
+
+  const rows = getFiltered().length ? getFiltered() : expenses;
+  const cell = v => `"${String(v).replace(/"/g, '""')}"`;
+
+  const csv = [
+    ['Date','Description','Category','Method','Amount'].map(cell).join(','),
+    ...rows.map(e => [e.date, e.desc, e.category, e.method, e.amount.toFixed(2)].map(cell).join(','))
+  ].join('\r\n');
+
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement('a');
+  a.href = url;
+  a.download = `expenses-${todayISO()}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  showToast(`Exported ${rows.length} transaction${rows.length === 1 ? '' : 's'}`);
+}
+
+
+function loadSampleData(){
+  const pool = {
+    Food:        ['Groceries','Lunch at cafeteria','Coffee','Takeout dinner','Snacks'],
+    Transport:   ['Bus fare','Ride share','Fuel','Parking'],
+    Rent:        ['Monthly rent'],
+    Utilities:   ['Electricity bill','Water bill','Internet'],
+    School:      ['Textbook','Printing','Course fee'],
+    Health:      ['Pharmacy','Clinic visit'],
+    Fun:         ['Movie ticket','Game','Concert'],
+    Shopping:    ['T-shirt','Headphones','Notebook'],
+    Other:       ['Gift','Miscellaneous']
+  };
+
+  const weights = { Food:6, Transport:4, Rent:1, Utilities:2, School:2, Health:1, Fun:2, Shopping:2, Other:1 };
+  const bag = [];
+  Object.entries(weights).forEach(([cat, n]) => { for (let i = 0; i < n; i++) bag.push(cat); });
+
+  const methods = ['Cash','Card','Transfer'];
+  const today = new Date();
+  const created = [];
+
+  for (let i = 0; i < 42; i++){
+    const cat  = bag[Math.floor(Math.random() * bag.length)];
+    const desc = pool[cat][Math.floor(Math.random() * pool[cat].length)];
+    const daysAgo = Math.floor(Math.random() * 96);
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo);
+    const date = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    const amount = cat === 'Rent'
+      ? 120000 + Math.floor(Math.random() * 30000)
+      : 300 + Math.floor(Math.random() * 14500);
+
+    created.push({
+      id: uid(),
+      date,
+      desc,
+      category: cat,
+      amount: Math.round(amount / 50) * 50 || 50,
+      method: methods[Math.floor(Math.random() * methods.length)]
+    });
+  }
+
+  expenses = expenses.concat(created);
+  saveExpenses();
+  render();
+  showToast(`Added ${created.length} sample transactions`);
+}
+
+
+function populateSelects(){
+  fCat.innerHTML     = CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
+  fMethod.innerHTML  = METHODS.map(m => `<option value="${m}">${m}</option>`).join('');
+  $('filter-category').innerHTML = '<option value="all">All categories</option>' +
+    CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('');
+}
+
+form.addEventListener('submit', ev => {
+  ev.preventDefault();
+
+  const date     = fDate.value;
+  const desc     = fDesc.value.trim();
+  const category = fCat.value;
+  const amount   = Number(fAmount.value);
+  const method   = fMethod.value;
+
+  if (!date){ formError.textContent = 'Please pick a date.'; fDate.focus(); return; }
+  if (!desc){ formError.textContent = 'Please add a short description.'; fDesc.focus(); return; }
+  if (!(amount > 0)){ formError.textContent = 'Amount must be greater than zero.'; fAmount.focus(); return; }
+
+  formError.textContent = '';
+  const clean = Math.round(amount * 100) / 100;
+
+  if (editingId){
+    const e = expenses.find(x => x.id === editingId);
+    if (e) Object.assign(e, { date, desc, category, amount: clean, method });
+    showToast('Expense updated');
+  } else {
+    expenses.push({ id: uid(), date, desc, category, amount: clean, method });
+    showToast('Expense added');
+  }
+
+  saveExpenses();
+  resetForm();
+  render();
+});
+
+cancelBtn.addEventListener('click', resetForm);
+
+tbody.addEventListener('click', ev => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  const { action, id } = btn.dataset;
+  if (action === 'edit')   startEdit(id);
+  if (action === 'delete') deleteExpense(id);
+});
+
+$('filter-month').addEventListener('change', ev => { filters.month    = ev.target.value; render(); });
+$('filter-category').addEventListener('change', ev => { filters.category = ev.target.value; render(); });
+$('filter-search').addEventListener('input',  ev => { filters.q        = ev.target.value; render(); });
+
+$('btn-export').addEventListener('click', exportCSV);
+$('btn-sample').addEventListener('click', loadSampleData);
+$('btn-clear').addEventListener('click', clearAll);
+
+
+(function init(){
+  populateSelects();
+  expenses = loadExpenses();
+  resetForm();
+  render();
+})();
+</script>
+</body>
+</html>
